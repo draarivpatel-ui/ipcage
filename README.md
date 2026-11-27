@@ -76,7 +76,7 @@ IPv6 parsing supports full IPv6 syntax, bracketed literals such as `[::1]`, stri
 | Teredo | `2001:0:a9fe:a9fe:0:ffff:5601:5601` | extracted XOR-decoded client IPv4 |
 | ISATAP | `fe80::5efe:a9fe:a9fe` or `fe80::200:5efe:a9fe:a9fe` | `169.254.169.254` |
 
-Classification evaluates the embedded IPv4 target as well as the outer IPv6 address. Therefore `::ffff:169.254.169.254`, NAT64 metadata forms, 6to4 metadata forms, Teredo metadata forms, and ISATAP metadata forms all classify as metadata.
+Classification evaluates the embedded IPv4 target as well as the outer IPv6 address. For `64:ff9b:1::/48`, where RFC 8215 intentionally leaves the translation layout local, ipcage evaluates every RFC 6052 layout that can fit in the prefix and treats the most security-sensitive plausible embedded IPv4 as the effective target. Therefore `::ffff:169.254.169.254`, NAT64 metadata forms, 6to4 metadata forms, Teredo metadata forms, and ISATAP metadata forms all classify as metadata.
 
 ## Special-purpose and metadata ranges
 
@@ -109,7 +109,7 @@ checkIp('10.20.3.4', policy).reason;        // allow-cidr
 checkIp('::ffff:10.20.3.4', policy).reason; // tunnel-transition
 ```
 
-Deny CIDRs always override allow CIDRs. IPv4 CIDRs also match the embedded IPv4 address inside IPv6 transition encodings, so a deny rule for `169.254.169.254/32` catches IPv4-mapped, NAT64, 6to4, Teredo, and ISATAP representations of that target.
+Deny CIDRs always override allow CIDRs. IPv4 CIDRs also match the embedded IPv4 address inside IPv6 transition encodings, so a deny rule for `169.254.169.254/32` catches IPv4-mapped, NAT64, 6to4, Teredo, and ISATAP representations of that target. IPv4-mapped IPv6 CIDRs also match the equivalent plain IPv4 address, so rules such as `::ffff:127.0.0.0/112` apply to `127.0.0.0/16` address space.
 
 Allow CIDRs are explicit network exceptions for ordinary private or special-use space. They do not weaken two separate confirmations: a tunnel representation still requires `allowTunnels: true`, and a cloud metadata target still requires `allowMetadata: true`. A tunnel prefix whose embedded IPv4 cannot be resolved remains denied even when tunnels are otherwise allowed.
 
@@ -146,7 +146,7 @@ ipcage match ::ffff:127.0.0.1 127.0.0.0/8
 ipcage cidr-match 8.8.8.8 8.8.8.0/24 10.0.0.0/8
 ```
 
-Exit code `0` means allowed or matched. Exit code `1` means blocked, unsafe, invalid, or unmatched. Exit code `2` means CLI usage error. Terminal output neutralizes hidden and control characters.
+Exit code `0` means allowed or matched. Exit code `1` means blocked, unsafe, invalid, or unmatched. Exit code `2` means CLI usage error. Standard input is byte capped and only one terminal newline is removed. Terminal output neutralizes hidden, control, bidi, and Unicode line separator characters.
 
 ## API summary
 

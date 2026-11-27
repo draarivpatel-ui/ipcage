@@ -103,6 +103,25 @@ function scopeAllowedByFlag(scope, policy) {
   }
 }
 
+
+function evaluateEmbeddedCandidate(candidate, policy) {
+  const classification = classifyIp(candidate);
+  const allowHit = policy.allowCidrSet.match(candidate);
+  if (classification.scope === 'metadata' && !policy.allowMetadata) {
+    return { allowed: false, reason: 'scope-metadata', matchedAllowCidr: null };
+  }
+  if (classification.scope === 'public') {
+    return { allowed: true, reason: 'public', matchedAllowCidr: allowHit ? allowHit.cidr : null };
+  }
+  if (allowHit) {
+    return { allowed: true, reason: 'allow-cidr', matchedAllowCidr: allowHit.cidr };
+  }
+  if (scopeAllowedByFlag(classification.scope, policy)) {
+    return { allowed: true, reason: 'scope-' + classification.scope, matchedAllowCidr: null };
+  }
+  return { allowed: false, reason: 'scope-' + classification.scope, matchedAllowCidr: null };
+}
+
 function decision(input, valid, allowed, reason, classification, extra) {
   return deepFreeze({
     input: typeof input === 'string' ? input : null,
@@ -134,8 +153,21 @@ export function checkIp(input, policyInput) {
   if (classification.isTunnel && !policy.allowTunnels) {
     return decision(input, true, false, 'tunnel-transition', classification, { matchedDenyCidr: null });
   }
-  if (classification.isTunnel && classification.embeddedIpv4 === null) {
-    return decision(input, true, false, 'tunnel-unresolved', classification);
+  if (classification.isTunnel) {
+    const candidates = classification.embeddedIpv4Candidates;
+    if (candidates.length === 0) {
+      return decision(input, true, false, 'tunnel-unresolved', classification);
+    }
+    let firstNonPublic = null;
+    for (const candidate of candidates) {
+      const outcome = evaluateEmbeddedCandidate(candidate, policy);
+      if (!outcome.allowed) {
+        return decision(input, true, false, outcome.reason, classification);
+      }
+      if (outcome.reason !== 'public' && firstNonPublic === null) firstNonPublic = outcome;
+    }
+    const outcome = firstNonPublic || { reason: 'public', matchedAllowCidr: allowHit ? allowHit.cidr : null };
+    return decision(input, true, true, outcome.reason, classification, { matchedAllowCidr: outcome.matchedAllowCidr });
   }
   if (classification.scope === 'metadata' && !policy.allowMetadata) {
     return decision(input, true, false, 'scope-metadata', classification);

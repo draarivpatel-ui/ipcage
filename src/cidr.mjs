@@ -13,6 +13,9 @@ import {
 } from './utils.mjs';
 
 const CIDR_OPTION_KEYS = Object.freeze(['rejectHostBits', 'maxInputLength']);
+const IPV4_MAPPED_START = 0xffffn << 32n;
+const IPV4_MAPPED_END = IPV4_MAPPED_START + 0xffffffffn;
+
 const CIDR_SET_OPTION_KEYS = Object.freeze(['rejectHostBits', 'maxEntries']);
 
 function resolveCidrOptions(options, caller) {
@@ -146,12 +149,35 @@ function bestMatch(entries, value) {
   let best = null;
   for (const entry of entries) {
     if (entry.start <= value && value <= entry.end) {
-      if (!best || entry.prefixLength > best.prefixLength || (entry.prefixLength === best.prefixLength && entry.cidr < best.cidr)) {
+      if (
+        !best ||
+        entry.prefixLength > best.prefixLength ||
+        (entry.prefixLength === best.prefixLength && entry.version !== best.version && entry.version === 4) ||
+        (entry.prefixLength === best.prefixLength && entry.version === best.version && entry.cidr < best.cidr)
+      ) {
         best = entry;
       }
     }
   }
   return best;
+}
+
+function mappedIpv4Entries(ipv6Entries) {
+  const output = [];
+  for (const entry of ipv6Entries) {
+    if (entry.start <= IPV4_MAPPED_START && entry.end >= IPV4_MAPPED_END) {
+      output.push({ start: 0n, end: 0xffffffffn, prefixLength: 0, cidr: entry.cidr, version: 6 });
+    } else if (entry.start >= IPV4_MAPPED_START && entry.end <= IPV4_MAPPED_END) {
+      output.push({
+        start: entry.start - IPV4_MAPPED_START,
+        end: entry.end - IPV4_MAPPED_START,
+        prefixLength: Math.max(0, entry.prefixLength - 96),
+        cidr: entry.cidr,
+        version: 6
+      });
+    }
+  }
+  return output;
 }
 
 function summarizeEntries(entries, family) {
@@ -189,7 +215,9 @@ export function createCidrSet(cidrs, options) {
 
   const ipv4Entries = summarizeEntries(parsedEntries.filter((entry) => entry.version === 4), 4);
   const ipv6Entries = summarizeEntries(parsedEntries.filter((entry) => entry.version === 6), 6);
+  const logicalIpv4Entries = ipv4Entries.concat(mappedIpv4Entries(ipv6Entries));
   const ipv4Intervals = mergeIntervals(ipv4Entries);
+  const logicalIpv4Intervals = mergeIntervals(logicalIpv4Entries);
   const ipv6Intervals = mergeIntervals(ipv6Entries);
   const canonicalCidrs = parsedEntries.map((entry) => entry.canonical);
 
@@ -201,15 +229,22 @@ export function createCidrSet(cidrs, options) {
       return null;
     }
     let embeddedHit = null;
-    if (parsed.version === 6 && parsed.tunnel && parsed.tunnel.embeddedIpv4 !== null) {
-      const embedded = parseIp(parsed.tunnel.embeddedIpv4);
-      if (binaryIntervalHit(ipv4Intervals, embedded.integer)) {
-        embeddedHit = bestMatch(ipv4Entries, embedded.integer);
+    if (parsed.version === 6 && parsed.tunnel && parsed.tunnel.embeddedIpv4Candidates.length > 0) {
+      const embeddedHits = [];
+      for (const candidate of parsed.tunnel.embeddedIpv4Candidates) {
+        const embedded = parseIp(candidate);
+        if (binaryIntervalHit(ipv4Intervals, embedded.integer)) {
+          const hit = bestMatch(ipv4Entries, embedded.integer);
+          if (hit) embeddedHits.push(hit);
+        }
+      }
+      for (const hit of embeddedHits) {
+        if (!embeddedHit || hit.prefixLength > embeddedHit.prefixLength || (hit.prefixLength === embeddedHit.prefixLength && hit.cidr < embeddedHit.cidr)) embeddedHit = hit;
       }
     }
     if (embeddedHit) return deepFreeze({ ...embeddedHit });
-    const familyEntries = parsed.version === 4 ? ipv4Entries : ipv6Entries;
-    const familyIntervals = parsed.version === 4 ? ipv4Intervals : ipv6Intervals;
+    const familyEntries = parsed.version === 4 ? logicalIpv4Entries : ipv6Entries;
+    const familyIntervals = parsed.version === 4 ? logicalIpv4Intervals : ipv6Intervals;
     if (!binaryIntervalHit(familyIntervals, parsed.integer)) return null;
     const hit = bestMatch(familyEntries, parsed.integer);
     return hit ? deepFreeze({ ...hit }) : null;

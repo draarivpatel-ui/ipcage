@@ -2,6 +2,7 @@
 
 import { CODE, IpCageError } from './errors.mjs';
 import { ipv4IntegerToString, parseIpv4 } from './ipv4.mjs';
+import { ipv4ScopeInfo } from './ipv4-scopes.mjs';
 import {
   assertBoundedString,
   assertNoWhitespace,
@@ -100,12 +101,39 @@ function freezeTunnel(type, embeddedInteger, extra) {
   return deepFreeze({
     type,
     embeddedIpv4,
+    embeddedIpv4Candidates: embeddedIpv4 === null ? [] : [embeddedIpv4],
     serverIpv4: null,
     flags: null,
     port: null,
     prefixLength: null,
     ...(extra || {})
   });
+}
+
+function nat64LocalCandidates(integer) {
+  const candidates = [];
+  for (const prefixLength of [48, 56, 64, 96]) {
+    if (extractBits(integer, 64, 8) !== 0n) continue;
+    const embedded = extractRfc6052Ipv4(integer, prefixLength);
+    if (embedded !== null && !candidates.some((candidate) => candidate.embedded === embedded)) {
+      candidates.push({ prefixLength, embedded });
+    }
+  }
+  const routableCandidates = candidates.filter((candidate) => ipv4ScopeInfo(candidate.embedded).scope !== 'unspecified');
+  return routableCandidates.length > 0 ? routableCandidates : candidates;
+}
+
+function mostSecuritySensitiveCandidate(candidates) {
+  let best = null;
+  let bestPriority = -1;
+  for (const candidate of candidates) {
+    const priority = ipv4ScopeInfo(candidate.embedded).priority;
+    if (priority > bestPriority) {
+      best = candidate;
+      bestPriority = priority;
+    }
+  }
+  return best;
 }
 
 export function tunnelFromIpv6Groups(groups) {
@@ -128,8 +156,12 @@ export function tunnelFromIpv6Groups(groups) {
     return freezeTunnel('nat64', last32, { prefixLength: 96 });
   }
   if (groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 1) {
-    const embedded = extractRfc6052Ipv4(integer, 48);
-    return freezeTunnel('nat64-local', embedded, { prefixLength: 48 });
+    const candidates = nat64LocalCandidates(integer);
+    const selected = mostSecuritySensitiveCandidate(candidates);
+    return freezeTunnel('nat64-local', selected ? selected.embedded : null, {
+      embeddedIpv4Candidates: candidates.map((candidate) => ipv4IntegerToString(candidate.embedded)),
+      prefixLength: selected ? selected.prefixLength : null
+    });
   }
   if (groups[0] === 0x2002) {
     const embedded = (BigInt(groups[1]) << 16n) | BigInt(groups[2]);
@@ -298,6 +330,7 @@ export function parseIpv6(input, options) {
     zone,
     usesEmbeddedIpv4Notation,
     embeddedIpv4: tunnel ? tunnel.embeddedIpv4 : null,
+    embeddedIpv4Candidates: tunnel ? tunnel.embeddedIpv4Candidates.slice() : [],
     tunnel
   });
 }

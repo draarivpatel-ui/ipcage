@@ -11,7 +11,7 @@ import {
   parseIp
 } from '../src/index.mjs';
 
-const UNSAFE_OUTPUT = /[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u00AD\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/gu;
+const UNSAFE_OUTPUT = /[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u00AD\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u2028\u2029]/gu;
 
 function neutralize(text) {
   return String(text).replace(UNSAFE_OUTPUT, '\uFFFD');
@@ -108,10 +108,28 @@ function parseArgs(argv) {
   return { flags, values, positional, error: null };
 }
 
+const STDIN_BYTE_LIMIT = 4096;
+
 async function readStdin() {
   const chunks = [];
-  for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
-  return Buffer.concat(chunks).toString('utf8').trim();
+  let total = 0;
+  let tooLong = false;
+  for await (const chunk of process.stdin) {
+    const buffer = Buffer.from(chunk);
+    total += buffer.length;
+    if (total > STDIN_BYTE_LIMIT) {
+      tooLong = true;
+    } else if (!tooLong) {
+      chunks.push(buffer);
+    }
+  }
+  if (tooLong) return '0'.repeat(STDIN_BYTE_LIMIT + 1);
+  let text = Buffer.concat(chunks).toString('utf8');
+  if (text.endsWith('\n')) {
+    text = text.slice(0, -1);
+    if (text.endsWith('\r')) text = text.slice(0, -1);
+  }
+  return text;
 }
 
 function jsonReplacer(key, value) {

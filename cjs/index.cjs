@@ -617,11 +617,120 @@ __exports["isValidIpv4PartCount"] = isValidIpv4PartCount;
 return __exports;
 })();
 
-/* src/ipv6.mjs */
+/* src/ipv4-scopes.mjs */
 
 const __ipcageModule3 = (() => {
+const { parseIpv4 } = __ipcageModule2;
+const { deepFreeze, networkOf } = __ipcageModule1;
+/* Shared IPv4 special-purpose range data used by classification and tunnel risk ordering. */
+
+const SCOPE_PRIORITY = Object.freeze({
+  metadata: 100,
+  loopback: 96,
+  unspecified: 95,
+  broadcast: 94,
+  'link-local': 92,
+  private: 90,
+  'unique-local': 90,
+  cgnat: 88,
+  multicast: 80,
+  reserved: 76,
+  documentation: 72,
+  benchmark: 68,
+  protocol: 64,
+  discard: 62,
+  tunnel: 60,
+  public: 0
+});
+
+function makeIpv4Range(cidr, scope, name, extra) {
+  const slash = cidr.lastIndexOf('/');
+  if (slash <= 0) throw new Error('invalid internal IPv4 range ' + cidr);
+  const address = cidr.slice(0, slash);
+  const prefixLength = Number(cidr.slice(slash + 1));
+  const parsed = parseIpv4(address);
+  const network = networkOf(parsed.integer, 32, prefixLength);
+  return deepFreeze({
+    cidr,
+    name,
+    scope,
+    version: 4,
+    prefixLength,
+    network,
+    integerString: network.toString(10),
+    ...(extra || {})
+  });
+}
+
+const IPV4_SPECIAL_RANGE_TABLE = deepFreeze([
+  ['169.254.169.254/32', 'metadata', 'cloud-metadata-ipv4', { providers: ['aws', 'gcp', 'azure', 'oracle', 'digitalocean'] }],
+  ['169.254.170.2/32', 'metadata', 'aws-ecs-task-metadata', { providers: ['aws'] }],
+  ['100.100.100.200/32', 'metadata', 'alibaba-cloud-metadata', { providers: ['alibaba'] }],
+  ['168.63.129.16/32', 'metadata', 'azure-wireserver', { providers: ['azure'] }],
+  ['192.0.0.192/32', 'metadata', 'cloud-metadata-192-0-0-192', { providers: ['cloud'] }],
+
+  ['0.0.0.0/8', 'unspecified', 'ipv4-this-network'],
+  ['0.0.0.0/32', 'unspecified', 'ipv4-this-host'],
+  ['10.0.0.0/8', 'private', 'rfc1918-10'],
+  ['100.64.0.0/10', 'cgnat', 'rfc6598-shared-address-space'],
+  ['127.0.0.0/8', 'loopback', 'rfc1122-loopback'],
+  ['169.254.0.0/16', 'link-local', 'rfc3927-link-local'],
+  ['172.16.0.0/12', 'private', 'rfc1918-172'],
+  ['192.0.0.0/24', 'protocol', 'ietf-protocol-assignments'],
+  ['192.0.0.0/29', 'protocol', 'ipv4-service-continuity'],
+  ['192.0.0.8/32', 'protocol', 'ipv4-dummy-address'],
+  ['192.0.0.9/32', 'protocol', 'port-control-protocol-anycast'],
+  ['192.0.0.10/32', 'protocol', 'turn-anycast'],
+  ['192.0.0.170/32', 'protocol', 'nat64-dns64-discovery-170'],
+  ['192.0.0.171/32', 'protocol', 'nat64-dns64-discovery-171'],
+  ['192.0.2.0/24', 'documentation', 'test-net-1'],
+  ['192.31.196.0/24', 'protocol', 'as112-ipv4'],
+  ['192.52.193.0/24', 'protocol', 'amt'],
+  ['192.88.99.0/24', 'protocol', '6to4-relay-anycast'],
+  ['192.88.99.2/32', 'protocol', '6a44-relay-anycast'],
+  ['192.168.0.0/16', 'private', 'rfc1918-192'],
+  ['192.175.48.0/24', 'protocol', 'direct-delegation-as112'],
+  ['198.18.0.0/15', 'benchmark', 'rfc2544-benchmarking'],
+  ['198.51.100.0/24', 'documentation', 'test-net-2'],
+  ['203.0.113.0/24', 'documentation', 'test-net-3'],
+  ['224.0.0.0/4', 'multicast', 'ipv4-multicast'],
+  ['240.0.0.0/4', 'reserved', 'ipv4-reserved-class-e'],
+  ['255.255.255.255/32', 'broadcast', 'ipv4-limited-broadcast']
+].map((entry) => makeIpv4Range(entry[0], entry[1], entry[2], entry[3])));
+
+function matchesIpv4Range(integer, range) {
+  return networkOf(integer, 32, range.prefixLength) === range.network;
+}
+
+function ipv4ScopeInfo(integer) {
+  let best = null;
+  for (const range of IPV4_SPECIAL_RANGE_TABLE) {
+    if (!matchesIpv4Range(integer, range)) continue;
+    const priority = SCOPE_PRIORITY[range.scope] || 0;
+    if (
+      best === null ||
+      range.prefixLength > best.prefixLength ||
+      (range.prefixLength === best.prefixLength && priority > best.priority)
+    ) {
+      best = { scope: range.scope, priority, prefixLength: range.prefixLength, name: range.name };
+    }
+  }
+  if (best === null) return { scope: 'public', priority: 0, prefixLength: -1, name: null };
+  return best;
+}
+const __exports = Object.create(null);
+__exports["SCOPE_PRIORITY"] = SCOPE_PRIORITY;
+__exports["IPV4_SPECIAL_RANGE_TABLE"] = IPV4_SPECIAL_RANGE_TABLE;
+__exports["ipv4ScopeInfo"] = ipv4ScopeInfo;
+return __exports;
+})();
+
+/* src/ipv6.mjs */
+
+const __ipcageModule4 = (() => {
 const { CODE, IpCageError } = __ipcageModule0;
 const { ipv4IntegerToString, parseIpv4 } = __ipcageModule2;
+const { ipv4ScopeInfo } = __ipcageModule3;
 const { assertBoundedString, assertNoWhitespace, booleanOption, deepFreeze, extractBits, integerOption, validateOptionsObject } = __ipcageModule1;
 /* RFC 5952 IPv6 parsing, canonicalization, and transition-mechanism unwrapping. */
 
@@ -713,12 +822,39 @@ function freezeTunnel(type, embeddedInteger, extra) {
   return deepFreeze({
     type,
     embeddedIpv4,
+    embeddedIpv4Candidates: embeddedIpv4 === null ? [] : [embeddedIpv4],
     serverIpv4: null,
     flags: null,
     port: null,
     prefixLength: null,
     ...(extra || {})
   });
+}
+
+function nat64LocalCandidates(integer) {
+  const candidates = [];
+  for (const prefixLength of [48, 56, 64, 96]) {
+    if (extractBits(integer, 64, 8) !== 0n) continue;
+    const embedded = extractRfc6052Ipv4(integer, prefixLength);
+    if (embedded !== null && !candidates.some((candidate) => candidate.embedded === embedded)) {
+      candidates.push({ prefixLength, embedded });
+    }
+  }
+  const routableCandidates = candidates.filter((candidate) => ipv4ScopeInfo(candidate.embedded).scope !== 'unspecified');
+  return routableCandidates.length > 0 ? routableCandidates : candidates;
+}
+
+function mostSecuritySensitiveCandidate(candidates) {
+  let best = null;
+  let bestPriority = -1;
+  for (const candidate of candidates) {
+    const priority = ipv4ScopeInfo(candidate.embedded).priority;
+    if (priority > bestPriority) {
+      best = candidate;
+      bestPriority = priority;
+    }
+  }
+  return best;
 }
 
 function tunnelFromIpv6Groups(groups) {
@@ -741,8 +877,12 @@ function tunnelFromIpv6Groups(groups) {
     return freezeTunnel('nat64', last32, { prefixLength: 96 });
   }
   if (groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 1) {
-    const embedded = extractRfc6052Ipv4(integer, 48);
-    return freezeTunnel('nat64-local', embedded, { prefixLength: 48 });
+    const candidates = nat64LocalCandidates(integer);
+    const selected = mostSecuritySensitiveCandidate(candidates);
+    return freezeTunnel('nat64-local', selected ? selected.embedded : null, {
+      embeddedIpv4Candidates: candidates.map((candidate) => ipv4IntegerToString(candidate.embedded)),
+      prefixLength: selected ? selected.prefixLength : null
+    });
   }
   if (groups[0] === 0x2002) {
     const embedded = (BigInt(groups[1]) << 16n) | BigInt(groups[2]);
@@ -911,6 +1051,7 @@ function parseIpv6(input, options) {
     zone,
     usesEmbeddedIpv4Notation,
     embeddedIpv4: tunnel ? tunnel.embeddedIpv4 : null,
+    embeddedIpv4Candidates: tunnel ? tunnel.embeddedIpv4Candidates.slice() : [],
     tunnel
   });
 }
@@ -932,10 +1073,10 @@ return __exports;
 
 /* src/ip.mjs */
 
-const __ipcageModule4 = (() => {
+const __ipcageModule5 = (() => {
 const { CODE, IpCageError } = __ipcageModule0;
 const { detectAmbiguousIpv4, parseIpv4 } = __ipcageModule2;
-const { parseIpv6 } = __ipcageModule3;
+const { parseIpv6 } = __ipcageModule4;
 const { assertBoundedString, assertNoWhitespace, booleanOption, integerOption, validateOptionsObject } = __ipcageModule1;
 /* Family-dispatching strict IP parser. */
 
@@ -1004,14 +1145,17 @@ return __exports;
 
 /* src/cidr.mjs */
 
-const __ipcageModule5 = (() => {
+const __ipcageModule6 = (() => {
 const { CODE, IpCageError } = __ipcageModule0;
-const { parseIp } = __ipcageModule4;
-const { canonicalizeIpv6Groups } = __ipcageModule3;
+const { parseIp } = __ipcageModule5;
+const { canonicalizeIpv6Groups } = __ipcageModule4;
 const { booleanOption, compareBigInt, deepFreeze, integerOption, networkOf, validateOptionsObject } = __ipcageModule1;
 /* Immutable CIDR objects and interval-backed CIDR set matching. */
 
 const CIDR_OPTION_KEYS = Object.freeze(['rejectHostBits', 'maxInputLength']);
+const IPV4_MAPPED_START = 0xffffn << 32n;
+const IPV4_MAPPED_END = IPV4_MAPPED_START + 0xffffffffn;
+
 const CIDR_SET_OPTION_KEYS = Object.freeze(['rejectHostBits', 'maxEntries']);
 
 function resolveCidrOptions(options, caller) {
@@ -1145,12 +1289,35 @@ function bestMatch(entries, value) {
   let best = null;
   for (const entry of entries) {
     if (entry.start <= value && value <= entry.end) {
-      if (!best || entry.prefixLength > best.prefixLength || (entry.prefixLength === best.prefixLength && entry.cidr < best.cidr)) {
+      if (
+        !best ||
+        entry.prefixLength > best.prefixLength ||
+        (entry.prefixLength === best.prefixLength && entry.version !== best.version && entry.version === 4) ||
+        (entry.prefixLength === best.prefixLength && entry.version === best.version && entry.cidr < best.cidr)
+      ) {
         best = entry;
       }
     }
   }
   return best;
+}
+
+function mappedIpv4Entries(ipv6Entries) {
+  const output = [];
+  for (const entry of ipv6Entries) {
+    if (entry.start <= IPV4_MAPPED_START && entry.end >= IPV4_MAPPED_END) {
+      output.push({ start: 0n, end: 0xffffffffn, prefixLength: 0, cidr: entry.cidr, version: 6 });
+    } else if (entry.start >= IPV4_MAPPED_START && entry.end <= IPV4_MAPPED_END) {
+      output.push({
+        start: entry.start - IPV4_MAPPED_START,
+        end: entry.end - IPV4_MAPPED_START,
+        prefixLength: Math.max(0, entry.prefixLength - 96),
+        cidr: entry.cidr,
+        version: 6
+      });
+    }
+  }
+  return output;
 }
 
 function summarizeEntries(entries, family) {
@@ -1188,7 +1355,9 @@ function createCidrSet(cidrs, options) {
 
   const ipv4Entries = summarizeEntries(parsedEntries.filter((entry) => entry.version === 4), 4);
   const ipv6Entries = summarizeEntries(parsedEntries.filter((entry) => entry.version === 6), 6);
+  const logicalIpv4Entries = ipv4Entries.concat(mappedIpv4Entries(ipv6Entries));
   const ipv4Intervals = mergeIntervals(ipv4Entries);
+  const logicalIpv4Intervals = mergeIntervals(logicalIpv4Entries);
   const ipv6Intervals = mergeIntervals(ipv6Entries);
   const canonicalCidrs = parsedEntries.map((entry) => entry.canonical);
 
@@ -1200,15 +1369,22 @@ function createCidrSet(cidrs, options) {
       return null;
     }
     let embeddedHit = null;
-    if (parsed.version === 6 && parsed.tunnel && parsed.tunnel.embeddedIpv4 !== null) {
-      const embedded = parseIp(parsed.tunnel.embeddedIpv4);
-      if (binaryIntervalHit(ipv4Intervals, embedded.integer)) {
-        embeddedHit = bestMatch(ipv4Entries, embedded.integer);
+    if (parsed.version === 6 && parsed.tunnel && parsed.tunnel.embeddedIpv4Candidates.length > 0) {
+      const embeddedHits = [];
+      for (const candidate of parsed.tunnel.embeddedIpv4Candidates) {
+        const embedded = parseIp(candidate);
+        if (binaryIntervalHit(ipv4Intervals, embedded.integer)) {
+          const hit = bestMatch(ipv4Entries, embedded.integer);
+          if (hit) embeddedHits.push(hit);
+        }
+      }
+      for (const hit of embeddedHits) {
+        if (!embeddedHit || hit.prefixLength > embeddedHit.prefixLength || (hit.prefixLength === embeddedHit.prefixLength && hit.cidr < embeddedHit.cidr)) embeddedHit = hit;
       }
     }
     if (embeddedHit) return deepFreeze({ ...embeddedHit });
-    const familyEntries = parsed.version === 4 ? ipv4Entries : ipv6Entries;
-    const familyIntervals = parsed.version === 4 ? ipv4Intervals : ipv6Intervals;
+    const familyEntries = parsed.version === 4 ? logicalIpv4Entries : ipv6Entries;
+    const familyIntervals = parsed.version === 4 ? logicalIpv4Intervals : ipv6Intervals;
     if (!binaryIntervalHit(familyIntervals, parsed.integer)) return null;
     const hit = bestMatch(familyEntries, parsed.integer);
     return hit ? deepFreeze({ ...hit }) : null;
@@ -1236,10 +1412,10 @@ return __exports;
 
 /* src/headers.mjs */
 
-const __ipcageModule6 = (() => {
+const __ipcageModule7 = (() => {
 const { CODE, IpCageError, IPCAGE_SEVERITY } = __ipcageModule0;
-const { createCidrSet } = __ipcageModule5;
-const { parseIp } = __ipcageModule4;
+const { createCidrSet } = __ipcageModule6;
+const { parseIp } = __ipcageModule5;
 const { booleanOption, deepFreeze, firstUnsafeCharacter, integerOption, isPlainObject, validateOptionsObject } = __ipcageModule1;
 /* Trusted-proxy aware X-Forwarded-For and RFC 7239 Forwarded client extraction. */
 
@@ -1299,7 +1475,19 @@ function normalizeHeaderInput(headers, maxHeaderLength = 16384) {
     for (const item of values) {
       if (item === undefined) continue;
       headerValueCheck(lower, item, maxHeaderLength);
-      output.set(lower, output.has(lower) ? output.get(lower) + ',' + item : item);
+      if (output.has(lower)) {
+        const combinedLength = output.get(lower).length + 1 + item.length;
+        if (combinedLength > maxHeaderLength) {
+          throw new IpCageError(CODE.HEADER_TOO_LONG, 'header ' + lower + ' exceeds the configured length limit', {
+            header: lower,
+            limit: maxHeaderLength,
+            actual: combinedLength
+          });
+        }
+        output.set(lower, output.get(lower) + ',' + item);
+      } else {
+        output.set(lower, item);
+      }
     }
   };
 
@@ -1379,8 +1567,33 @@ function validPort(text) {
   return value >= 0 && value <= 65535;
 }
 
+function trimHttpOws(text) {
+  let start = 0;
+  let end = text.length;
+  while (start < end && (text[start] === ' ' || text[start] === '\t')) start += 1;
+  while (end > start && (text[end - 1] === ' ' || text[end - 1] === '\t')) end -= 1;
+  return text.slice(start, end);
+}
+
+function quotesAreBalanced(text) {
+  let quoted = false;
+  let escaped = false;
+  for (const character of text) {
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (quoted && character === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (character === '"') quoted = !quoted;
+  }
+  return !quoted && !escaped;
+}
+
 function parseForwardedAddress(value) {
-  let text = value.trim();
+  let text = trimHttpOws(value);
   if (text.length === 0) return { valid: false, canonical: null, nonIp: true };
   const lower = text.toLowerCase();
   if (lower === 'unknown' || lower === 'hidden' || text.startsWith('_')) {
@@ -1438,17 +1651,25 @@ function parseForwardedChain(value, maxEntries) {
     });
   }
   return elements.map((element, index) => {
+    if (!quotesAreBalanced(element)) return { index, valid: false, canonical: null, nonIp: false };
     let forValue = null;
+    let forCount = 0;
+    let malformed = false;
     for (const parameter of splitOutsideQuotes(element, ';')) {
+      if (trimHttpOws(parameter).length === 0) continue;
       const equal = parameter.indexOf('=');
-      if (equal <= 0) continue;
-      const name = parameter.slice(0, equal).trim().toLowerCase();
+      if (equal <= 0) {
+        malformed = true;
+        continue;
+      }
+      const name = trimHttpOws(parameter.slice(0, equal)).toLowerCase();
+      if (name.length === 0) malformed = true;
       if (name === 'for') {
-        forValue = parameter.slice(equal + 1).trim();
-        break;
+        forCount += 1;
+        if (forValue === null) forValue = trimHttpOws(parameter.slice(equal + 1));
       }
     }
-    if (forValue === null) return { index, valid: false, canonical: null, nonIp: false };
+    if (malformed || forCount !== 1 || forValue === null) return { index, valid: false, canonical: null, nonIp: false };
     return { index, ...parseForwardedAddress(forValue) };
   });
 }
@@ -1557,11 +1778,12 @@ return __exports;
 
 /* src/ranges.mjs */
 
-const __ipcageModule7 = (() => {
+const __ipcageModule8 = (() => {
 const { CODE, IpCageError, IPCAGE_SEVERITY } = __ipcageModule0;
-const { parseIp, resolveParseOptions } = __ipcageModule4;
+const { parseIp, resolveParseOptions } = __ipcageModule5;
 const { parseIpv4 } = __ipcageModule2;
-const { parseIpv6 } = __ipcageModule3;
+const { parseIpv6 } = __ipcageModule4;
+const { IPV4_SPECIAL_RANGE_TABLE, SCOPE_PRIORITY } = __ipcageModule3;
 const { deepFreeze, networkOf, uniqueStrings } = __ipcageModule1;
 /* IANA special-purpose range classification and SSRF-sensitive cloud metadata classification. */
 
@@ -1593,41 +1815,8 @@ function rangeList(entries) {
   return deepFreeze(entries.map((entry) => makeRange(entry[0], entry[1], entry[2], entry[3])));
 }
 
-const IPV4_SPECIAL_RANGES = rangeList([
-  ['169.254.169.254/32', 'metadata', 'cloud-metadata-ipv4', { providers: ['aws', 'gcp', 'azure', 'oracle', 'digitalocean'] }],
-  ['169.254.170.2/32', 'metadata', 'aws-ecs-task-metadata', { providers: ['aws'] }],
-  ['100.100.100.200/32', 'metadata', 'alibaba-cloud-metadata', { providers: ['alibaba'] }],
-  ['168.63.129.16/32', 'metadata', 'azure-wireserver', { providers: ['azure'] }],
-  ['192.0.0.192/32', 'metadata', 'cloud-metadata-192-0-0-192', { providers: ['cloud'] }],
+const IPV4_SPECIAL_RANGES = IPV4_SPECIAL_RANGE_TABLE;
 
-  ['0.0.0.0/8', 'unspecified', 'ipv4-this-network'],
-  ['0.0.0.0/32', 'unspecified', 'ipv4-this-host'],
-  ['10.0.0.0/8', 'private', 'rfc1918-10'],
-  ['100.64.0.0/10', 'cgnat', 'rfc6598-shared-address-space'],
-  ['127.0.0.0/8', 'loopback', 'rfc1122-loopback'],
-  ['169.254.0.0/16', 'link-local', 'rfc3927-link-local'],
-  ['172.16.0.0/12', 'private', 'rfc1918-172'],
-  ['192.0.0.0/24', 'protocol', 'ietf-protocol-assignments'],
-  ['192.0.0.0/29', 'protocol', 'ipv4-service-continuity'],
-  ['192.0.0.8/32', 'protocol', 'ipv4-dummy-address'],
-  ['192.0.0.9/32', 'protocol', 'port-control-protocol-anycast'],
-  ['192.0.0.10/32', 'protocol', 'turn-anycast'],
-  ['192.0.0.170/32', 'protocol', 'nat64-dns64-discovery-170'],
-  ['192.0.0.171/32', 'protocol', 'nat64-dns64-discovery-171'],
-  ['192.0.2.0/24', 'documentation', 'test-net-1'],
-  ['192.31.196.0/24', 'protocol', 'as112-ipv4'],
-  ['192.52.193.0/24', 'protocol', 'amt'],
-  ['192.88.99.0/24', 'protocol', '6to4-relay-anycast'],
-  ['192.88.99.2/32', 'protocol', '6a44-relay-anycast'],
-  ['192.168.0.0/16', 'private', 'rfc1918-192'],
-  ['192.175.48.0/24', 'protocol', 'direct-delegation-as112'],
-  ['198.18.0.0/15', 'benchmark', 'rfc2544-benchmarking'],
-  ['198.51.100.0/24', 'documentation', 'test-net-2'],
-  ['203.0.113.0/24', 'documentation', 'test-net-3'],
-  ['224.0.0.0/4', 'multicast', 'ipv4-multicast'],
-  ['240.0.0.0/4', 'reserved', 'ipv4-reserved-class-e'],
-  ['255.255.255.255/32', 'broadcast', 'ipv4-limited-broadcast']
-]);
 
 const IPV6_SPECIAL_RANGES = rangeList([
   ['fd00:ec2::254/128', 'metadata', 'aws-ipv6-metadata', { providers: ['aws'] }],
@@ -1657,29 +1846,18 @@ const IPV6_SPECIAL_RANGES = rangeList([
   ['2620:4f:8000::/48', 'protocol', 'direct-delegation-as112-v6'],
   ['3fff::/20', 'documentation', 'ipv6-documentation-expanded'],
   ['5f00::/16', 'protocol', 'srv6-sids'],
+  ['::/3', 'reserved', 'ipv6-reserved-ietf-0000'],
+  ['4000::/3', 'reserved', 'ipv6-reserved-ietf-4000'],
+  ['6000::/3', 'reserved', 'ipv6-reserved-ietf-6000'],
+  ['8000::/3', 'reserved', 'ipv6-reserved-ietf-8000'],
+  ['a000::/3', 'reserved', 'ipv6-reserved-ietf-a000'],
+  ['c000::/3', 'reserved', 'ipv6-reserved-ietf-c000'],
+  ['e000::/3', 'reserved', 'ipv6-reserved-ietf-e000'],
   ['fc00::/7', 'unique-local', 'ipv6-unique-local'],
   ['fe80::/10', 'link-local', 'ipv6-link-local'],
   ['ff00::/8', 'multicast', 'ipv6-multicast']
 ]);
 
-const SCOPE_PRIORITY = Object.freeze({
-  metadata: 100,
-  loopback: 96,
-  unspecified: 95,
-  broadcast: 94,
-  'link-local': 92,
-  private: 90,
-  'unique-local': 90,
-  cgnat: 88,
-  multicast: 80,
-  reserved: 76,
-  documentation: 72,
-  benchmark: 68,
-  protocol: 64,
-  discard: 62,
-  tunnel: 60,
-  public: 0
-});
 
 const SCOPE_FINDING_CODE = Object.freeze({
   metadata: CODE.SCOPE_METADATA,
@@ -1751,18 +1929,23 @@ function mergeRangeMatches(left, right) {
       output.push(range);
     }
   }
-  output.sort((a, b) => (SCOPE_PRIORITY[b.scope] - SCOPE_PRIORITY[a.scope]) || (b.prefixLength - a.prefixLength) || a.cidr.localeCompare(b.cidr));
+  output.sort((a, b) => (b.prefixLength - a.prefixLength) || (SCOPE_PRIORITY[b.scope] - SCOPE_PRIORITY[a.scope]) || a.cidr.localeCompare(b.cidr));
   return output;
 }
 
 function scopeFromMatches(matches) {
   let best = 'public';
   let bestPriority = 0;
+  let bestPrefixLength = -1;
   for (const range of matches) {
     const priority = SCOPE_PRIORITY[range.scope] || 0;
-    if (priority > bestPriority) {
+    if (
+      range.prefixLength > bestPrefixLength ||
+      (range.prefixLength === bestPrefixLength && priority > bestPriority)
+    ) {
       best = range.scope;
       bestPriority = priority;
+      bestPrefixLength = range.prefixLength;
     }
   }
   return best;
@@ -1778,6 +1961,7 @@ function invalidClassification(input, error) {
     scope: 'invalid',
     ranges: [],
     embeddedIpv4: null,
+    embeddedIpv4Candidates: [],
     isPublic: false,
     isPrivate: false,
     isMetadata: false,
@@ -1802,15 +1986,30 @@ function classifyIp(input, options) {
 
   const outerMatches = matchRanges(parsed);
   const tunnel = parsed.version === 6 ? parsed.tunnel : null;
+  const embeddedIpv4Candidates = tunnel ? tunnel.embeddedIpv4Candidates.slice() : [];
   const embeddedIpv4 = tunnel ? tunnel.embeddedIpv4 : null;
   let effectiveMatches = outerMatches;
   let effectiveVersion = parsed.version;
-  if (embeddedIpv4 !== null) {
-    const embeddedParsed = parseIpv4(embeddedIpv4);
-    effectiveMatches = matchRanges(embeddedParsed);
+  let allEmbeddedMatches = [];
+  if (embeddedIpv4Candidates.length > 0) {
     effectiveVersion = 4;
+    let selectedMatches = null;
+    let selectedScope = 'public';
+    let selectedPriority = -1;
+    for (const candidate of embeddedIpv4Candidates) {
+      const candidateMatches = matchRanges(parseIpv4(candidate));
+      allEmbeddedMatches = allEmbeddedMatches.concat(candidateMatches);
+      const candidateScope = scopeFromMatches(candidateMatches);
+      const candidatePriority = SCOPE_PRIORITY[candidateScope] || 0;
+      if (candidatePriority > selectedPriority) {
+        selectedMatches = candidateMatches;
+        selectedScope = candidateScope;
+        selectedPriority = candidatePriority;
+      }
+    }
+    effectiveMatches = selectedMatches || [];
   }
-  const mergedMatches = mergeRangeMatches(outerMatches, embeddedIpv4 === null ? [] : effectiveMatches);
+  const mergedMatches = mergeRangeMatches(outerMatches, allEmbeddedMatches);
   const scope = scopeFromMatches(effectiveMatches);
   const findings = [];
 
@@ -1839,9 +2038,10 @@ function classifyIp(input, options) {
     }));
   }
 
-  const effectiveScopes = new Set(effectiveMatches.map((range) => range.scope));
+  const booleanMatches = embeddedIpv4Candidates.length > 0 ? allEmbeddedMatches : effectiveMatches;
+  const effectiveScopes = new Set(booleanMatches.map((range) => range.scope));
   const isPrivate = effectiveScopes.has('private') || effectiveScopes.has('unique-local');
-  const isMetadata = effectiveMatches.some((range) => range.scope === 'metadata');
+  const isMetadata = booleanMatches.some((range) => range.scope === 'metadata');
   return deepFreeze({
     input,
     valid: true,
@@ -1851,6 +2051,7 @@ function classifyIp(input, options) {
     scope,
     ranges: mergedMatches.map(publicRangeCopy),
     embeddedIpv4,
+    embeddedIpv4Candidates,
     isPublic: scope === 'public',
     isPrivate,
     isMetadata,
@@ -1879,10 +2080,10 @@ return __exports;
 
 /* src/policy.mjs */
 
-const __ipcageModule8 = (() => {
+const __ipcageModule9 = (() => {
 const { CODE, IpCageError } = __ipcageModule0;
-const { createCidrSet } = __ipcageModule5;
-const { classifyIp } = __ipcageModule7;
+const { createCidrSet } = __ipcageModule6;
+const { classifyIp } = __ipcageModule8;
 const { booleanOption, deepFreeze, validateOptionsObject } = __ipcageModule1;
 /* Fail-closed SSRF firewall policy evaluation. */
 
@@ -1984,6 +2185,25 @@ function scopeAllowedByFlag(scope, policy) {
   }
 }
 
+
+function evaluateEmbeddedCandidate(candidate, policy) {
+  const classification = classifyIp(candidate);
+  const allowHit = policy.allowCidrSet.match(candidate);
+  if (classification.scope === 'metadata' && !policy.allowMetadata) {
+    return { allowed: false, reason: 'scope-metadata', matchedAllowCidr: null };
+  }
+  if (classification.scope === 'public') {
+    return { allowed: true, reason: 'public', matchedAllowCidr: allowHit ? allowHit.cidr : null };
+  }
+  if (allowHit) {
+    return { allowed: true, reason: 'allow-cidr', matchedAllowCidr: allowHit.cidr };
+  }
+  if (scopeAllowedByFlag(classification.scope, policy)) {
+    return { allowed: true, reason: 'scope-' + classification.scope, matchedAllowCidr: null };
+  }
+  return { allowed: false, reason: 'scope-' + classification.scope, matchedAllowCidr: null };
+}
+
 function decision(input, valid, allowed, reason, classification, extra) {
   return deepFreeze({
     input: typeof input === 'string' ? input : null,
@@ -2015,8 +2235,21 @@ function checkIp(input, policyInput) {
   if (classification.isTunnel && !policy.allowTunnels) {
     return decision(input, true, false, 'tunnel-transition', classification, { matchedDenyCidr: null });
   }
-  if (classification.isTunnel && classification.embeddedIpv4 === null) {
-    return decision(input, true, false, 'tunnel-unresolved', classification);
+  if (classification.isTunnel) {
+    const candidates = classification.embeddedIpv4Candidates;
+    if (candidates.length === 0) {
+      return decision(input, true, false, 'tunnel-unresolved', classification);
+    }
+    let firstNonPublic = null;
+    for (const candidate of candidates) {
+      const outcome = evaluateEmbeddedCandidate(candidate, policy);
+      if (!outcome.allowed) {
+        return decision(input, true, false, outcome.reason, classification);
+      }
+      if (outcome.reason !== 'public' && firstNonPublic === null) firstNonPublic = outcome;
+    }
+    const outcome = firstNonPublic || { reason: 'public', matchedAllowCidr: allowHit ? allowHit.cidr : null };
+    return decision(input, true, true, outcome.reason, classification, { matchedAllowCidr: outcome.matchedAllowCidr });
   }
   if (classification.scope === 'metadata' && !policy.allowMetadata) {
     return decision(input, true, false, 'scope-metadata', classification);
@@ -2053,15 +2286,15 @@ return __exports;
 
 /* src/index.mjs */
 
-const __ipcageModule9 = (() => {
+const __ipcageModule10 = (() => {
 const { CODE, IPCAGE_ERROR_CODES, IPCAGE_SEVERITY, IpCageError } = __ipcageModule0;
 const { detectAmbiguousIpv4, ipv4IntegerToString, parseIpv4 } = __ipcageModule2;
-const { canonicalizeIpv6Groups, parseIpv6, tunnelFromIpv6Groups, unwrapIpv6Tunnel } = __ipcageModule3;
-const { assertIp, canonicalizeIp, ipVersion, isIp, parseIp } = __ipcageModule4;
-const { IPV4_SPECIAL_RANGES, IPV6_SPECIAL_RANGES, classifyIp, isPublicIp, rangeNamesFor } = __ipcageModule7;
-const { createCidrSet, parseCidr } = __ipcageModule5;
-const { IPCAGE_DEFAULT_POLICY, assertPublicIp, checkIp, createIpPolicy } = __ipcageModule8;
-const { extractClientIp, normalizeHeaderInput } = __ipcageModule6;
+const { canonicalizeIpv6Groups, parseIpv6, tunnelFromIpv6Groups, unwrapIpv6Tunnel } = __ipcageModule4;
+const { assertIp, canonicalizeIp, ipVersion, isIp, parseIp } = __ipcageModule5;
+const { IPV4_SPECIAL_RANGES, IPV6_SPECIAL_RANGES, classifyIp, isPublicIp, rangeNamesFor } = __ipcageModule8;
+const { createCidrSet, parseCidr } = __ipcageModule6;
+const { IPCAGE_DEFAULT_POLICY, assertPublicIp, checkIp, createIpPolicy } = __ipcageModule9;
+const { extractClientIp, normalizeHeaderInput } = __ipcageModule7;
 /*
  * ipcage core public API.
  * Pure, deterministic, offline IP parsing and SSRF policy evaluation.
@@ -2137,36 +2370,36 @@ return __exports;
 })();
 
 module.exports = {
-  IPCAGE_VERSION: __ipcageModule9["IPCAGE_VERSION"],
-  IPCAGE_ERROR_CODES: __ipcageModule9["IPCAGE_ERROR_CODES"],
-  IPCAGE_SEVERITY: __ipcageModule9["IPCAGE_SEVERITY"],
-  CODE: __ipcageModule9["CODE"],
-  IpCageError: __ipcageModule9["IpCageError"],
-  detectAmbiguousIpv4: __ipcageModule9["detectAmbiguousIpv4"],
-  ipv4IntegerToString: __ipcageModule9["ipv4IntegerToString"],
-  parseIpv4: __ipcageModule9["parseIpv4"],
-  canonicalizeIpv6Groups: __ipcageModule9["canonicalizeIpv6Groups"],
-  parseIpv6: __ipcageModule9["parseIpv6"],
-  tunnelFromIpv6Groups: __ipcageModule9["tunnelFromIpv6Groups"],
-  unwrapIpv6Tunnel: __ipcageModule9["unwrapIpv6Tunnel"],
-  assertIp: __ipcageModule9["assertIp"],
-  canonicalizeIp: __ipcageModule9["canonicalizeIp"],
-  ipVersion: __ipcageModule9["ipVersion"],
-  isIp: __ipcageModule9["isIp"],
-  parseIp: __ipcageModule9["parseIp"],
-  IPV4_SPECIAL_RANGES: __ipcageModule9["IPV4_SPECIAL_RANGES"],
-  IPV6_SPECIAL_RANGES: __ipcageModule9["IPV6_SPECIAL_RANGES"],
-  classifyIp: __ipcageModule9["classifyIp"],
-  isPublicIp: __ipcageModule9["isPublicIp"],
-  rangeNamesFor: __ipcageModule9["rangeNamesFor"],
-  createCidrSet: __ipcageModule9["createCidrSet"],
-  parseCidr: __ipcageModule9["parseCidr"],
-  IPCAGE_DEFAULT_POLICY: __ipcageModule9["IPCAGE_DEFAULT_POLICY"],
-  assertPublicIp: __ipcageModule9["assertPublicIp"],
-  checkIp: __ipcageModule9["checkIp"],
-  createIpPolicy: __ipcageModule9["createIpPolicy"],
-  extractClientIp: __ipcageModule9["extractClientIp"],
-  normalizeHeaderInput: __ipcageModule9["normalizeHeaderInput"],
+  IPCAGE_VERSION: __ipcageModule10["IPCAGE_VERSION"],
+  IPCAGE_ERROR_CODES: __ipcageModule10["IPCAGE_ERROR_CODES"],
+  IPCAGE_SEVERITY: __ipcageModule10["IPCAGE_SEVERITY"],
+  CODE: __ipcageModule10["CODE"],
+  IpCageError: __ipcageModule10["IpCageError"],
+  detectAmbiguousIpv4: __ipcageModule10["detectAmbiguousIpv4"],
+  ipv4IntegerToString: __ipcageModule10["ipv4IntegerToString"],
+  parseIpv4: __ipcageModule10["parseIpv4"],
+  canonicalizeIpv6Groups: __ipcageModule10["canonicalizeIpv6Groups"],
+  parseIpv6: __ipcageModule10["parseIpv6"],
+  tunnelFromIpv6Groups: __ipcageModule10["tunnelFromIpv6Groups"],
+  unwrapIpv6Tunnel: __ipcageModule10["unwrapIpv6Tunnel"],
+  assertIp: __ipcageModule10["assertIp"],
+  canonicalizeIp: __ipcageModule10["canonicalizeIp"],
+  ipVersion: __ipcageModule10["ipVersion"],
+  isIp: __ipcageModule10["isIp"],
+  parseIp: __ipcageModule10["parseIp"],
+  IPV4_SPECIAL_RANGES: __ipcageModule10["IPV4_SPECIAL_RANGES"],
+  IPV6_SPECIAL_RANGES: __ipcageModule10["IPV6_SPECIAL_RANGES"],
+  classifyIp: __ipcageModule10["classifyIp"],
+  isPublicIp: __ipcageModule10["isPublicIp"],
+  rangeNamesFor: __ipcageModule10["rangeNamesFor"],
+  createCidrSet: __ipcageModule10["createCidrSet"],
+  parseCidr: __ipcageModule10["parseCidr"],
+  IPCAGE_DEFAULT_POLICY: __ipcageModule10["IPCAGE_DEFAULT_POLICY"],
+  assertPublicIp: __ipcageModule10["assertPublicIp"],
+  checkIp: __ipcageModule10["checkIp"],
+  createIpPolicy: __ipcageModule10["createIpPolicy"],
+  extractClientIp: __ipcageModule10["extractClientIp"],
+  normalizeHeaderInput: __ipcageModule10["normalizeHeaderInput"],
 };
 
 module.exports.default = module.exports;

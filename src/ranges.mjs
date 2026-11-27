@@ -4,6 +4,7 @@ import { CODE, IpCageError, IPCAGE_SEVERITY } from './errors.mjs';
 import { parseIp, resolveParseOptions } from './ip.mjs';
 import { parseIpv4 } from './ipv4.mjs';
 import { parseIpv6 } from './ipv6.mjs';
+import { IPV4_SPECIAL_RANGE_TABLE, SCOPE_PRIORITY } from './ipv4-scopes.mjs';
 import { deepFreeze, networkOf, uniqueStrings } from './utils.mjs';
 
 function parseRangeAddress(text) {
@@ -34,41 +35,8 @@ function rangeList(entries) {
   return deepFreeze(entries.map((entry) => makeRange(entry[0], entry[1], entry[2], entry[3])));
 }
 
-export const IPV4_SPECIAL_RANGES = rangeList([
-  ['169.254.169.254/32', 'metadata', 'cloud-metadata-ipv4', { providers: ['aws', 'gcp', 'azure', 'oracle', 'digitalocean'] }],
-  ['169.254.170.2/32', 'metadata', 'aws-ecs-task-metadata', { providers: ['aws'] }],
-  ['100.100.100.200/32', 'metadata', 'alibaba-cloud-metadata', { providers: ['alibaba'] }],
-  ['168.63.129.16/32', 'metadata', 'azure-wireserver', { providers: ['azure'] }],
-  ['192.0.0.192/32', 'metadata', 'cloud-metadata-192-0-0-192', { providers: ['cloud'] }],
+export const IPV4_SPECIAL_RANGES = IPV4_SPECIAL_RANGE_TABLE;
 
-  ['0.0.0.0/8', 'unspecified', 'ipv4-this-network'],
-  ['0.0.0.0/32', 'unspecified', 'ipv4-this-host'],
-  ['10.0.0.0/8', 'private', 'rfc1918-10'],
-  ['100.64.0.0/10', 'cgnat', 'rfc6598-shared-address-space'],
-  ['127.0.0.0/8', 'loopback', 'rfc1122-loopback'],
-  ['169.254.0.0/16', 'link-local', 'rfc3927-link-local'],
-  ['172.16.0.0/12', 'private', 'rfc1918-172'],
-  ['192.0.0.0/24', 'protocol', 'ietf-protocol-assignments'],
-  ['192.0.0.0/29', 'protocol', 'ipv4-service-continuity'],
-  ['192.0.0.8/32', 'protocol', 'ipv4-dummy-address'],
-  ['192.0.0.9/32', 'protocol', 'port-control-protocol-anycast'],
-  ['192.0.0.10/32', 'protocol', 'turn-anycast'],
-  ['192.0.0.170/32', 'protocol', 'nat64-dns64-discovery-170'],
-  ['192.0.0.171/32', 'protocol', 'nat64-dns64-discovery-171'],
-  ['192.0.2.0/24', 'documentation', 'test-net-1'],
-  ['192.31.196.0/24', 'protocol', 'as112-ipv4'],
-  ['192.52.193.0/24', 'protocol', 'amt'],
-  ['192.88.99.0/24', 'protocol', '6to4-relay-anycast'],
-  ['192.88.99.2/32', 'protocol', '6a44-relay-anycast'],
-  ['192.168.0.0/16', 'private', 'rfc1918-192'],
-  ['192.175.48.0/24', 'protocol', 'direct-delegation-as112'],
-  ['198.18.0.0/15', 'benchmark', 'rfc2544-benchmarking'],
-  ['198.51.100.0/24', 'documentation', 'test-net-2'],
-  ['203.0.113.0/24', 'documentation', 'test-net-3'],
-  ['224.0.0.0/4', 'multicast', 'ipv4-multicast'],
-  ['240.0.0.0/4', 'reserved', 'ipv4-reserved-class-e'],
-  ['255.255.255.255/32', 'broadcast', 'ipv4-limited-broadcast']
-]);
 
 export const IPV6_SPECIAL_RANGES = rangeList([
   ['fd00:ec2::254/128', 'metadata', 'aws-ipv6-metadata', { providers: ['aws'] }],
@@ -98,29 +66,18 @@ export const IPV6_SPECIAL_RANGES = rangeList([
   ['2620:4f:8000::/48', 'protocol', 'direct-delegation-as112-v6'],
   ['3fff::/20', 'documentation', 'ipv6-documentation-expanded'],
   ['5f00::/16', 'protocol', 'srv6-sids'],
+  ['::/3', 'reserved', 'ipv6-reserved-ietf-0000'],
+  ['4000::/3', 'reserved', 'ipv6-reserved-ietf-4000'],
+  ['6000::/3', 'reserved', 'ipv6-reserved-ietf-6000'],
+  ['8000::/3', 'reserved', 'ipv6-reserved-ietf-8000'],
+  ['a000::/3', 'reserved', 'ipv6-reserved-ietf-a000'],
+  ['c000::/3', 'reserved', 'ipv6-reserved-ietf-c000'],
+  ['e000::/3', 'reserved', 'ipv6-reserved-ietf-e000'],
   ['fc00::/7', 'unique-local', 'ipv6-unique-local'],
   ['fe80::/10', 'link-local', 'ipv6-link-local'],
   ['ff00::/8', 'multicast', 'ipv6-multicast']
 ]);
 
-const SCOPE_PRIORITY = Object.freeze({
-  metadata: 100,
-  loopback: 96,
-  unspecified: 95,
-  broadcast: 94,
-  'link-local': 92,
-  private: 90,
-  'unique-local': 90,
-  cgnat: 88,
-  multicast: 80,
-  reserved: 76,
-  documentation: 72,
-  benchmark: 68,
-  protocol: 64,
-  discard: 62,
-  tunnel: 60,
-  public: 0
-});
 
 const SCOPE_FINDING_CODE = Object.freeze({
   metadata: CODE.SCOPE_METADATA,
@@ -192,18 +149,23 @@ function mergeRangeMatches(left, right) {
       output.push(range);
     }
   }
-  output.sort((a, b) => (SCOPE_PRIORITY[b.scope] - SCOPE_PRIORITY[a.scope]) || (b.prefixLength - a.prefixLength) || a.cidr.localeCompare(b.cidr));
+  output.sort((a, b) => (b.prefixLength - a.prefixLength) || (SCOPE_PRIORITY[b.scope] - SCOPE_PRIORITY[a.scope]) || a.cidr.localeCompare(b.cidr));
   return output;
 }
 
 function scopeFromMatches(matches) {
   let best = 'public';
   let bestPriority = 0;
+  let bestPrefixLength = -1;
   for (const range of matches) {
     const priority = SCOPE_PRIORITY[range.scope] || 0;
-    if (priority > bestPriority) {
+    if (
+      range.prefixLength > bestPrefixLength ||
+      (range.prefixLength === bestPrefixLength && priority > bestPriority)
+    ) {
       best = range.scope;
       bestPriority = priority;
+      bestPrefixLength = range.prefixLength;
     }
   }
   return best;
@@ -219,6 +181,7 @@ function invalidClassification(input, error) {
     scope: 'invalid',
     ranges: [],
     embeddedIpv4: null,
+    embeddedIpv4Candidates: [],
     isPublic: false,
     isPrivate: false,
     isMetadata: false,
@@ -243,15 +206,30 @@ export function classifyIp(input, options) {
 
   const outerMatches = matchRanges(parsed);
   const tunnel = parsed.version === 6 ? parsed.tunnel : null;
+  const embeddedIpv4Candidates = tunnel ? tunnel.embeddedIpv4Candidates.slice() : [];
   const embeddedIpv4 = tunnel ? tunnel.embeddedIpv4 : null;
   let effectiveMatches = outerMatches;
   let effectiveVersion = parsed.version;
-  if (embeddedIpv4 !== null) {
-    const embeddedParsed = parseIpv4(embeddedIpv4);
-    effectiveMatches = matchRanges(embeddedParsed);
+  let allEmbeddedMatches = [];
+  if (embeddedIpv4Candidates.length > 0) {
     effectiveVersion = 4;
+    let selectedMatches = null;
+    let selectedScope = 'public';
+    let selectedPriority = -1;
+    for (const candidate of embeddedIpv4Candidates) {
+      const candidateMatches = matchRanges(parseIpv4(candidate));
+      allEmbeddedMatches = allEmbeddedMatches.concat(candidateMatches);
+      const candidateScope = scopeFromMatches(candidateMatches);
+      const candidatePriority = SCOPE_PRIORITY[candidateScope] || 0;
+      if (candidatePriority > selectedPriority) {
+        selectedMatches = candidateMatches;
+        selectedScope = candidateScope;
+        selectedPriority = candidatePriority;
+      }
+    }
+    effectiveMatches = selectedMatches || [];
   }
-  const mergedMatches = mergeRangeMatches(outerMatches, embeddedIpv4 === null ? [] : effectiveMatches);
+  const mergedMatches = mergeRangeMatches(outerMatches, allEmbeddedMatches);
   const scope = scopeFromMatches(effectiveMatches);
   const findings = [];
 
@@ -280,9 +258,10 @@ export function classifyIp(input, options) {
     }));
   }
 
-  const effectiveScopes = new Set(effectiveMatches.map((range) => range.scope));
+  const booleanMatches = embeddedIpv4Candidates.length > 0 ? allEmbeddedMatches : effectiveMatches;
+  const effectiveScopes = new Set(booleanMatches.map((range) => range.scope));
   const isPrivate = effectiveScopes.has('private') || effectiveScopes.has('unique-local');
-  const isMetadata = effectiveMatches.some((range) => range.scope === 'metadata');
+  const isMetadata = booleanMatches.some((range) => range.scope === 'metadata');
   return deepFreeze({
     input,
     valid: true,
@@ -292,6 +271,7 @@ export function classifyIp(input, options) {
     scope,
     ranges: mergedMatches.map(publicRangeCopy),
     embeddedIpv4,
+    embeddedIpv4Candidates,
     isPublic: scope === 'public',
     isPrivate,
     isMetadata,

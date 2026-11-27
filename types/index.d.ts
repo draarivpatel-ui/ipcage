@@ -132,6 +132,7 @@ export type IpTunnelType =
 export interface IpTunnelInfo {
   readonly type: IpTunnelType;
   readonly embeddedIpv4: string | null;
+  readonly embeddedIpv4Candidates: readonly string[];
   readonly serverIpv4: string | null;
   readonly flags: number | null;
   readonly port: number | null;
@@ -149,6 +150,7 @@ export interface ParsedIp {
   readonly bracketed: boolean;
   readonly zone: string | null;
   readonly embeddedIpv4: string | null;
+  readonly embeddedIpv4Candidates?: readonly string[];
   readonly tunnel: IpTunnelInfo | null;
   readonly parts?: readonly number[];
   readonly groups?: readonly number[];
@@ -222,6 +224,7 @@ export interface IpClassificationReport {
   readonly scope: IpScope;
   readonly ranges: readonly IpRangeMatch[];
   readonly embeddedIpv4: string | null;
+  readonly embeddedIpv4Candidates: readonly string[];
   readonly isPublic: boolean;
   readonly isPrivate: boolean;
   readonly isMetadata: boolean;
@@ -330,7 +333,7 @@ export interface IpPolicyDecision {
   readonly matchedDenyCidr: string | null;
 }
 
-export type HeaderInput = ReadonlyMap<string, string | readonly string[]> | readonly (readonly [string, string])[] | {
+export type HeaderInput = ReadonlyMap<string, string | readonly string[]> | readonly (readonly [string, string | readonly string[]])[] | {
   readonly [name: string]: string | readonly string[] | undefined;
 };
 

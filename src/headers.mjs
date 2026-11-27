@@ -68,7 +68,19 @@ export function normalizeHeaderInput(headers, maxHeaderLength = 16384) {
     for (const item of values) {
       if (item === undefined) continue;
       headerValueCheck(lower, item, maxHeaderLength);
-      output.set(lower, output.has(lower) ? output.get(lower) + ',' + item : item);
+      if (output.has(lower)) {
+        const combinedLength = output.get(lower).length + 1 + item.length;
+        if (combinedLength > maxHeaderLength) {
+          throw new IpCageError(CODE.HEADER_TOO_LONG, 'header ' + lower + ' exceeds the configured length limit', {
+            header: lower,
+            limit: maxHeaderLength,
+            actual: combinedLength
+          });
+        }
+        output.set(lower, output.get(lower) + ',' + item);
+      } else {
+        output.set(lower, item);
+      }
     }
   };
 
@@ -148,8 +160,33 @@ function validPort(text) {
   return value >= 0 && value <= 65535;
 }
 
+function trimHttpOws(text) {
+  let start = 0;
+  let end = text.length;
+  while (start < end && (text[start] === ' ' || text[start] === '\t')) start += 1;
+  while (end > start && (text[end - 1] === ' ' || text[end - 1] === '\t')) end -= 1;
+  return text.slice(start, end);
+}
+
+function quotesAreBalanced(text) {
+  let quoted = false;
+  let escaped = false;
+  for (const character of text) {
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (quoted && character === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (character === '"') quoted = !quoted;
+  }
+  return !quoted && !escaped;
+}
+
 function parseForwardedAddress(value) {
-  let text = value.trim();
+  let text = trimHttpOws(value);
   if (text.length === 0) return { valid: false, canonical: null, nonIp: true };
   const lower = text.toLowerCase();
   if (lower === 'unknown' || lower === 'hidden' || text.startsWith('_')) {
@@ -207,17 +244,25 @@ function parseForwardedChain(value, maxEntries) {
     });
   }
   return elements.map((element, index) => {
+    if (!quotesAreBalanced(element)) return { index, valid: false, canonical: null, nonIp: false };
     let forValue = null;
+    let forCount = 0;
+    let malformed = false;
     for (const parameter of splitOutsideQuotes(element, ';')) {
+      if (trimHttpOws(parameter).length === 0) continue;
       const equal = parameter.indexOf('=');
-      if (equal <= 0) continue;
-      const name = parameter.slice(0, equal).trim().toLowerCase();
+      if (equal <= 0) {
+        malformed = true;
+        continue;
+      }
+      const name = trimHttpOws(parameter.slice(0, equal)).toLowerCase();
+      if (name.length === 0) malformed = true;
       if (name === 'for') {
-        forValue = parameter.slice(equal + 1).trim();
-        break;
+        forCount += 1;
+        if (forValue === null) forValue = trimHttpOws(parameter.slice(equal + 1));
       }
     }
-    if (forValue === null) return { index, valid: false, canonical: null, nonIp: false };
+    if (malformed || forCount !== 1 || forValue === null) return { index, valid: false, canonical: null, nonIp: false };
     return { index, ...parseForwardedAddress(forValue) };
   });
 }
