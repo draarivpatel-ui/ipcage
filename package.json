@@ -1,0 +1,76 @@
+{
+  "name": "ipcage",
+  "version": "1.0.0",
+  "description": "Zero-dependency IPv4, IPv6, tunnel-unwrapping, CIDR, and cloud-metadata SSRF firewall enforcement",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/draarivpatel-ui/ipcage.git"
+  },
+  "homepage": "https://github.com/draarivpatel-ui/ipcage#readme",
+  "bugs": {
+    "url": "https://github.com/draarivpatel-ui/ipcage/issues"
+  },
+  "type": "module",
+  "main": "./cjs/index.cjs",
+  "module": "./src/index.mjs",
+  "types": "./types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "import": "./src/index.mjs",
+      "require": "./cjs/index.cjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "ipcage": "bin/ipcage.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "cjs",
+    "types",
+    "examples",
+    "README.md",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "CODE_OF_CONDUCT.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build:cjs": "node scripts/build-cjs.mjs",
+    "check:cjs": "node scripts/build-cjs.mjs --check",
+    "check:types": "node scripts/check-types.mjs",
+    "smoke": "node scripts/cli-smoke.mjs",
+    "test": "node scripts/run-tests.mjs",
+    "prepack": "node scripts/build-cjs.mjs --check"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "security",
+    "ssrf",
+    "ssrf-protection",
+    "ip-address",
+    "ipv4",
+    "ipv6",
+    "cidr",
+    "firewall",
+    "cloud-metadata",
+    "aws-metadata",
+    "nat64",
+    "teredo",
+    "6to4",
+    "isatap",
+    "x-forwarded-for",
+    "zero-dependency",
+    "nodejs"
+  ],
+  "author": "draarivpatel-ui",
+  "license": "MIT",
+  "sideEffects": false,
+  "dependencies": {},
+  "devDependencies": {}
+}
