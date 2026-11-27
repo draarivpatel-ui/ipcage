@@ -33,8 +33,9 @@ function run(cmd, args) {
 }
 
 let result = run(command('tsc'), ['-p', tsconfigPath, '--pretty', 'false']);
-if (result.error && result.error.code === 'ENOENT') {
-  result = run(command('npm'), ['exec', '--yes', '--package=typescript@5.9.2', '--', 'tsc', '-p', tsconfigPath, '--pretty', 'false']);
+if ((result.error && result.error.code === 'ENOENT') || (process.platform === 'win32' && result.status !== 0)) {
+  const fallback = run(command('npm'), ['exec', '--yes', '--package=typescript@5.9.2', '--', 'tsc', '-p', tsconfigPath, '--pretty', 'false']);
+  if (!fallback.error || fallback.error.code !== 'ENOENT') result = fallback;
 }
 if (result.error) {
   console.error('type checker could not be started: ' + result.error.message);
