@@ -3,6 +3,7 @@
 import { CODE, IpCageError } from './errors.mjs';
 import { createCidrSet } from './cidr.mjs';
 import { classifyIp } from './ranges.mjs';
+import { SCOPE_PRIORITY } from './ipv4-scopes.mjs';
 import { booleanOption, deepFreeze, validateOptionsObject } from './utils.mjs';
 
 const POLICY_BOOLEAN_KEYS = Object.freeze([
@@ -104,6 +105,46 @@ function scopeAllowedByFlag(scope, policy) {
 }
 
 
+function scopeFromRangeCopies(ranges) {
+  let best = 'public';
+  let bestPriority = 0;
+  let bestPrefixLength = -1;
+  for (const range of ranges) {
+    const priority = SCOPE_PRIORITY[range.scope] || 0;
+    if (range.prefixLength > bestPrefixLength || (range.prefixLength === bestPrefixLength && priority > bestPriority)) {
+      best = range.scope;
+      bestPriority = priority;
+      bestPrefixLength = range.prefixLength;
+    }
+  }
+  return best;
+}
+
+function outerScopeOf(classification) {
+  return scopeFromRangeCopies(classification.ranges.filter((range) => range.version === classification.version));
+}
+
+function outerTunnelGate(input, classification, policy) {
+  const scope = outerScopeOf(classification);
+  if (scope === 'public' || scope === 'tunnel') return { denial: null, authorization: null };
+  if (scope === 'metadata' && !policy.allowMetadata) return { denial: 'scope-metadata', authorization: null };
+  const outerAllowHit = policy.allowCidrSet.matchOuter(input);
+  if (outerAllowHit) {
+    return {
+      denial: null,
+      authorization: { reason: 'allow-cidr', matchedAllowCidr: outerAllowHit.cidr }
+    };
+  }
+  if (scopeAllowedByFlag(scope, policy)) {
+    return {
+      denial: null,
+      authorization: { reason: 'scope-' + scope, matchedAllowCidr: null }
+    };
+  }
+  return { denial: 'scope-' + scope, authorization: null };
+}
+
+
 function evaluateEmbeddedCandidate(candidate, policy) {
   const classification = classifyIp(candidate);
   const allowHit = policy.allowCidrSet.match(candidate);
@@ -120,6 +161,19 @@ function evaluateEmbeddedCandidate(candidate, policy) {
     return { allowed: true, reason: 'scope-' + classification.scope, matchedAllowCidr: null };
   }
   return { allowed: false, reason: 'scope-' + classification.scope, matchedAllowCidr: null };
+}
+
+function composeTunnelAuthorization(outer, embedded) {
+  if (outer === null) return embedded;
+  if (embedded === null) return outer;
+  return {
+    reason: outer.reason + '+' + embedded.reason,
+    matchedAllowCidr: outer.matchedAllowCidr === null ? embedded.matchedAllowCidr : outer.matchedAllowCidr,
+    outerReason: outer.reason,
+    outerMatchedAllowCidr: outer.matchedAllowCidr,
+    embeddedReason: embedded.reason,
+    embeddedMatchedAllowCidr: embedded.matchedAllowCidr
+  };
 }
 
 function decision(input, valid, allowed, reason, classification, extra) {
@@ -154,6 +208,10 @@ export function checkIp(input, policyInput) {
     return decision(input, true, false, 'tunnel-transition', classification, { matchedDenyCidr: null });
   }
   if (classification.isTunnel) {
+    const outerGate = outerTunnelGate(input, classification, policy);
+    if (outerGate.denial !== null) {
+      return decision(input, true, false, outerGate.denial, classification);
+    }
     const candidates = classification.embeddedIpv4Candidates;
     if (candidates.length === 0) {
       return decision(input, true, false, 'tunnel-unresolved', classification);
@@ -166,8 +224,12 @@ export function checkIp(input, policyInput) {
       }
       if (outcome.reason !== 'public' && firstNonPublic === null) firstNonPublic = outcome;
     }
-    const outcome = firstNonPublic || { reason: 'public', matchedAllowCidr: allowHit ? allowHit.cidr : null };
-    return decision(input, true, true, outcome.reason, classification, { matchedAllowCidr: outcome.matchedAllowCidr });
+    const outcome = composeTunnelAuthorization(outerGate.authorization, firstNonPublic) || { reason: 'public', matchedAllowCidr: allowHit ? allowHit.cidr : null };
+    const extra = { matchedAllowCidr: outcome.matchedAllowCidr };
+    for (const key of ['outerReason', 'outerMatchedAllowCidr', 'embeddedReason', 'embeddedMatchedAllowCidr']) {
+      if (Object.prototype.hasOwnProperty.call(outcome, key)) extra[key] = outcome[key];
+    }
+    return decision(input, true, true, outcome.reason, classification, extra);
   }
   if (classification.scope === 'metadata' && !policy.allowMetadata) {
     return decision(input, true, false, 'scope-metadata', classification);

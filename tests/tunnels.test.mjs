@@ -110,8 +110,9 @@ for (const target of targets) {
       assert.equal(report.effectiveVersion, 4);
       assert.equal(report.embeddedIpv4, target);
       assert.equal(report.isTunnel, true);
-      assert.equal(report.scope, expected.scope, input);
-      assert.equal(report.isPublic, expected.public, input);
+      const outerLinkLocalBinding = type === 'isatap' && !['127.0.0.1', '169.254.169.254', '169.254.170.2', '100.100.100.200', '192.0.0.192'].includes(target);
+      assert.equal(report.scope, outerLinkLocalBinding ? 'link-local' : expected.scope, input);
+      assert.equal(report.isPublic, outerLinkLocalBinding ? false : expected.public, input);
       assert.equal(report.isMetadata, expected.metadata, input);
       if (target === '10.0.0.1') assert.equal(report.isPrivate, true);
     });
@@ -240,4 +241,92 @@ test('allowTunnels still evaluates the embedded private target', () => {
   assert.equal(checkIp(mapped('10.0.0.1'), policy).allowed, false);
   assert.equal(checkIp(mapped('169.254.169.254'), policy).allowed, false);
   assert.equal(checkIp(mapped('8.8.8.8'), policy).allowed, true);
+});
+
+test('ISATAP outer link-local scope remains binding with a public embedded target', () => {
+  const policy = createIpPolicy({ allowTunnels: true, allowLinkLocal: false });
+  for (const input of [isatap('8.8.8.8', false), isatap('8.8.8.8', true)]) {
+    const report = classifyIp(input);
+    assert.equal(report.scope, 'link-local', input);
+    assert.equal(report.isPublic, false, input);
+    assert.equal(report.ranges.some((range) => range.scope === 'link-local'), true, input);
+
+    const decision = checkIp(input, policy);
+    assert.equal(decision.allowed, false, input);
+    assert.equal(decision.reason, 'scope-link-local', input);
+  }
+});
+
+test('ISATAP link-local permission composes independently with embedded target policy', () => {
+  const allowOuter = createIpPolicy({ allowTunnels: true, allowLinkLocal: true });
+  assert.equal(checkIp(isatap('8.8.8.8', false), allowOuter).allowed, true);
+  assert.equal(checkIp(isatap('10.0.0.1', false), allowOuter).allowed, false);
+  assert.equal(checkIp(isatap('10.0.0.1', false), allowOuter).reason, 'scope-private');
+
+  const allowBoth = createIpPolicy({ allowTunnels: true, allowLinkLocal: true, allowPrivate: true });
+  assert.equal(checkIp(isatap('10.0.0.1', false), allowBoth).allowed, true);
+});
+
+test('an embedded IPv4 allow CIDR does not erase the outer ISATAP link-local denial', () => {
+  const embeddedOnly = createIpPolicy({ allowTunnels: true, allowCidrs: ['8.8.8.8/32'] });
+  const decision = checkIp(isatap('8.8.8.8', false), embeddedOnly);
+  assert.equal(decision.allowed, false);
+  assert.equal(decision.reason, 'scope-link-local');
+
+  const outerAllowed = createIpPolicy({ allowTunnels: true, allowCidrs: ['fe80::/10'] });
+  assert.equal(checkIp(isatap('8.8.8.8', false), outerAllowed).allowed, true);
+});
+
+test('ordinary tunnel evaluation still allows a public embedded target when tunnels are enabled', () => {
+  const policy = createIpPolicy({ allowTunnels: true });
+  assert.equal(checkIp(mapped('8.8.8.8'), policy).allowed, true);
+  assert.equal(checkIp(nat64('8.8.8.8'), policy).allowed, true);
+});
+
+test('round2 regression: mapped IPv6 deny CIDR applies to embedded tunnel candidates', () => {
+  const policy = createIpPolicy({
+    allowTunnels: true,
+    allowDocumentation: true,
+    denyCidrs: ['::ffff:203.0.113.0/120']
+  });
+  const decision = checkIp(nat64('203.0.113.5'), policy);
+  assert.equal(decision.allowed, false);
+  assert.equal(decision.reason, 'deny-cidr');
+  assert.equal(decision.matchedDenyCidr, '::ffff:cb00:7100/120');
+});
+
+test('round2 regression: outer unique-local scope sets the private classification flag', () => {
+  const report = classifyIp('fd00::5efe:0808:0808');
+  assert.equal(report.scope, 'unique-local');
+  assert.equal(report.isPublic, false);
+  assert.equal(report.isPrivate, true);
+  assert.equal(report.ranges.some((range) => range.scope === 'unique-local'), true);
+});
+
+test('round2 regression: outer CIDR exception remains visible in the tunnel decision reason', () => {
+  const policy = createIpPolicy({ allowTunnels: true, allowCidrs: ['fc00::/7'] });
+  const decision = checkIp('fd00::5efe:0808:0808', policy);
+  assert.equal(decision.allowed, true);
+  assert.equal(decision.reason, 'allow-cidr');
+  assert.equal(decision.matchedAllowCidr, 'fc00::/7');
+});
+
+test('round2 regression: outer scope permission remains visible in the tunnel decision reason', () => {
+  const policy = createIpPolicy({ allowTunnels: true, allowPrivate: true });
+  const decision = checkIp('fd00::5efe:0808:0808', policy);
+  assert.equal(decision.allowed, true);
+  assert.equal(decision.reason, 'scope-unique-local');
+  assert.equal(decision.matchedAllowCidr, null);
+});
+
+test('round3 regression: mixed outer CIDR and embedded scope permissions preserve both authorizations', () => {
+  const policy = createIpPolicy({ allowTunnels: true, allowPrivate: true, allowCidrs: ['fe80::/10'] });
+  const decision = checkIp(isatap('10.0.0.1', false), policy);
+  assert.equal(decision.allowed, true);
+  assert.equal(decision.reason, 'allow-cidr+scope-private');
+  assert.equal(decision.matchedAllowCidr, 'fe80::/10');
+  assert.equal(decision.outerReason, 'allow-cidr');
+  assert.equal(decision.outerMatchedAllowCidr, 'fe80::/10');
+  assert.equal(decision.embeddedReason, 'scope-private');
+  assert.equal(decision.embeddedMatchedAllowCidr, null);
 });

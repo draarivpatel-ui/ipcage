@@ -230,7 +230,9 @@ export function classifyIp(input, options) {
     effectiveMatches = selectedMatches || [];
   }
   const mergedMatches = mergeRangeMatches(outerMatches, allEmbeddedMatches);
-  const scope = scopeFromMatches(effectiveMatches);
+  const outerScope = scopeFromMatches(outerMatches);
+  let scope = scopeFromMatches(effectiveMatches);
+  if (embeddedIpv4Candidates.length > 0 && outerScope !== 'public' && outerScope !== 'tunnel' && (SCOPE_PRIORITY[outerScope] || 0) > (SCOPE_PRIORITY[scope] || 0)) scope = outerScope;
   const findings = [];
 
   if (tunnel) {
@@ -258,7 +260,7 @@ export function classifyIp(input, options) {
     }));
   }
 
-  const booleanMatches = embeddedIpv4Candidates.length > 0 ? allEmbeddedMatches : effectiveMatches;
+  const booleanMatches = mergedMatches;
   const effectiveScopes = new Set(booleanMatches.map((range) => range.scope));
   const isPrivate = effectiveScopes.has('private') || effectiveScopes.has('unique-local');
   const isMetadata = booleanMatches.some((range) => range.scope === 'metadata');

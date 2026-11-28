@@ -216,25 +216,18 @@ export function createCidrSet(cidrs, options) {
   const ipv4Entries = summarizeEntries(parsedEntries.filter((entry) => entry.version === 4), 4);
   const ipv6Entries = summarizeEntries(parsedEntries.filter((entry) => entry.version === 6), 6);
   const logicalIpv4Entries = ipv4Entries.concat(mappedIpv4Entries(ipv6Entries));
-  const ipv4Intervals = mergeIntervals(ipv4Entries);
   const logicalIpv4Intervals = mergeIntervals(logicalIpv4Entries);
   const ipv6Intervals = mergeIntervals(ipv6Entries);
   const canonicalCidrs = parsedEntries.map((entry) => entry.canonical);
 
-  function match(input, parseOptions) {
-    let parsed;
-    try {
-      parsed = parseIp(input, parseOptions);
-    } catch {
-      return null;
-    }
+  function matchParsed(parsed, includeEmbedded) {
     let embeddedHit = null;
-    if (parsed.version === 6 && parsed.tunnel && parsed.tunnel.embeddedIpv4Candidates.length > 0) {
+    if (includeEmbedded && parsed.version === 6 && parsed.tunnel && parsed.tunnel.embeddedIpv4Candidates.length > 0) {
       const embeddedHits = [];
       for (const candidate of parsed.tunnel.embeddedIpv4Candidates) {
         const embedded = parseIp(candidate);
-        if (binaryIntervalHit(ipv4Intervals, embedded.integer)) {
-          const hit = bestMatch(ipv4Entries, embedded.integer);
+        if (binaryIntervalHit(logicalIpv4Intervals, embedded.integer)) {
+          const hit = bestMatch(logicalIpv4Entries, embedded.integer);
           if (hit) embeddedHits.push(hit);
         }
       }
@@ -250,6 +243,24 @@ export function createCidrSet(cidrs, options) {
     return hit ? deepFreeze({ ...hit }) : null;
   }
 
+  function parseForMatch(input, parseOptions) {
+    try {
+      return parseIp(input, parseOptions);
+    } catch {
+      return null;
+    }
+  }
+
+  function match(input, parseOptions) {
+    const parsed = parseForMatch(input, parseOptions);
+    return parsed === null ? null : matchParsed(parsed, true);
+  }
+
+  function matchOuter(input, parseOptions) {
+    const parsed = parseForMatch(input, parseOptions);
+    return parsed === null ? null : matchParsed(parsed, false);
+  }
+
   function contains(input, parseOptions) {
     return match(input, parseOptions) !== null;
   }
@@ -261,6 +272,7 @@ export function createCidrSet(cidrs, options) {
     ipv4Count: ipv4Entries.length,
     ipv6Count: ipv6Entries.length,
     match,
+    matchOuter,
     contains
   });
 }

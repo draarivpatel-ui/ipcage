@@ -1356,25 +1356,18 @@ function createCidrSet(cidrs, options) {
   const ipv4Entries = summarizeEntries(parsedEntries.filter((entry) => entry.version === 4), 4);
   const ipv6Entries = summarizeEntries(parsedEntries.filter((entry) => entry.version === 6), 6);
   const logicalIpv4Entries = ipv4Entries.concat(mappedIpv4Entries(ipv6Entries));
-  const ipv4Intervals = mergeIntervals(ipv4Entries);
   const logicalIpv4Intervals = mergeIntervals(logicalIpv4Entries);
   const ipv6Intervals = mergeIntervals(ipv6Entries);
   const canonicalCidrs = parsedEntries.map((entry) => entry.canonical);
 
-  function match(input, parseOptions) {
-    let parsed;
-    try {
-      parsed = parseIp(input, parseOptions);
-    } catch {
-      return null;
-    }
+  function matchParsed(parsed, includeEmbedded) {
     let embeddedHit = null;
-    if (parsed.version === 6 && parsed.tunnel && parsed.tunnel.embeddedIpv4Candidates.length > 0) {
+    if (includeEmbedded && parsed.version === 6 && parsed.tunnel && parsed.tunnel.embeddedIpv4Candidates.length > 0) {
       const embeddedHits = [];
       for (const candidate of parsed.tunnel.embeddedIpv4Candidates) {
         const embedded = parseIp(candidate);
-        if (binaryIntervalHit(ipv4Intervals, embedded.integer)) {
-          const hit = bestMatch(ipv4Entries, embedded.integer);
+        if (binaryIntervalHit(logicalIpv4Intervals, embedded.integer)) {
+          const hit = bestMatch(logicalIpv4Entries, embedded.integer);
           if (hit) embeddedHits.push(hit);
         }
       }
@@ -1390,6 +1383,24 @@ function createCidrSet(cidrs, options) {
     return hit ? deepFreeze({ ...hit }) : null;
   }
 
+  function parseForMatch(input, parseOptions) {
+    try {
+      return parseIp(input, parseOptions);
+    } catch {
+      return null;
+    }
+  }
+
+  function match(input, parseOptions) {
+    const parsed = parseForMatch(input, parseOptions);
+    return parsed === null ? null : matchParsed(parsed, true);
+  }
+
+  function matchOuter(input, parseOptions) {
+    const parsed = parseForMatch(input, parseOptions);
+    return parsed === null ? null : matchParsed(parsed, false);
+  }
+
   function contains(input, parseOptions) {
     return match(input, parseOptions) !== null;
   }
@@ -1401,6 +1412,7 @@ function createCidrSet(cidrs, options) {
     ipv4Count: ipv4Entries.length,
     ipv6Count: ipv6Entries.length,
     match,
+    matchOuter,
     contains
   });
 }
@@ -2010,7 +2022,9 @@ function classifyIp(input, options) {
     effectiveMatches = selectedMatches || [];
   }
   const mergedMatches = mergeRangeMatches(outerMatches, allEmbeddedMatches);
-  const scope = scopeFromMatches(effectiveMatches);
+  const outerScope = scopeFromMatches(outerMatches);
+  let scope = scopeFromMatches(effectiveMatches);
+  if (embeddedIpv4Candidates.length > 0 && outerScope !== 'public' && outerScope !== 'tunnel' && (SCOPE_PRIORITY[outerScope] || 0) > (SCOPE_PRIORITY[scope] || 0)) scope = outerScope;
   const findings = [];
 
   if (tunnel) {
@@ -2038,7 +2052,7 @@ function classifyIp(input, options) {
     }));
   }
 
-  const booleanMatches = embeddedIpv4Candidates.length > 0 ? allEmbeddedMatches : effectiveMatches;
+  const booleanMatches = mergedMatches;
   const effectiveScopes = new Set(booleanMatches.map((range) => range.scope));
   const isPrivate = effectiveScopes.has('private') || effectiveScopes.has('unique-local');
   const isMetadata = booleanMatches.some((range) => range.scope === 'metadata');
@@ -2084,6 +2098,7 @@ const __ipcageModule9 = (() => {
 const { CODE, IpCageError } = __ipcageModule0;
 const { createCidrSet } = __ipcageModule6;
 const { classifyIp } = __ipcageModule8;
+const { SCOPE_PRIORITY } = __ipcageModule3;
 const { booleanOption, deepFreeze, validateOptionsObject } = __ipcageModule1;
 /* Fail-closed SSRF firewall policy evaluation. */
 
@@ -2186,6 +2201,46 @@ function scopeAllowedByFlag(scope, policy) {
 }
 
 
+function scopeFromRangeCopies(ranges) {
+  let best = 'public';
+  let bestPriority = 0;
+  let bestPrefixLength = -1;
+  for (const range of ranges) {
+    const priority = SCOPE_PRIORITY[range.scope] || 0;
+    if (range.prefixLength > bestPrefixLength || (range.prefixLength === bestPrefixLength && priority > bestPriority)) {
+      best = range.scope;
+      bestPriority = priority;
+      bestPrefixLength = range.prefixLength;
+    }
+  }
+  return best;
+}
+
+function outerScopeOf(classification) {
+  return scopeFromRangeCopies(classification.ranges.filter((range) => range.version === classification.version));
+}
+
+function outerTunnelGate(input, classification, policy) {
+  const scope = outerScopeOf(classification);
+  if (scope === 'public' || scope === 'tunnel') return { denial: null, authorization: null };
+  if (scope === 'metadata' && !policy.allowMetadata) return { denial: 'scope-metadata', authorization: null };
+  const outerAllowHit = policy.allowCidrSet.matchOuter(input);
+  if (outerAllowHit) {
+    return {
+      denial: null,
+      authorization: { reason: 'allow-cidr', matchedAllowCidr: outerAllowHit.cidr }
+    };
+  }
+  if (scopeAllowedByFlag(scope, policy)) {
+    return {
+      denial: null,
+      authorization: { reason: 'scope-' + scope, matchedAllowCidr: null }
+    };
+  }
+  return { denial: 'scope-' + scope, authorization: null };
+}
+
+
 function evaluateEmbeddedCandidate(candidate, policy) {
   const classification = classifyIp(candidate);
   const allowHit = policy.allowCidrSet.match(candidate);
@@ -2202,6 +2257,19 @@ function evaluateEmbeddedCandidate(candidate, policy) {
     return { allowed: true, reason: 'scope-' + classification.scope, matchedAllowCidr: null };
   }
   return { allowed: false, reason: 'scope-' + classification.scope, matchedAllowCidr: null };
+}
+
+function composeTunnelAuthorization(outer, embedded) {
+  if (outer === null) return embedded;
+  if (embedded === null) return outer;
+  return {
+    reason: outer.reason + '+' + embedded.reason,
+    matchedAllowCidr: outer.matchedAllowCidr === null ? embedded.matchedAllowCidr : outer.matchedAllowCidr,
+    outerReason: outer.reason,
+    outerMatchedAllowCidr: outer.matchedAllowCidr,
+    embeddedReason: embedded.reason,
+    embeddedMatchedAllowCidr: embedded.matchedAllowCidr
+  };
 }
 
 function decision(input, valid, allowed, reason, classification, extra) {
@@ -2236,6 +2304,10 @@ function checkIp(input, policyInput) {
     return decision(input, true, false, 'tunnel-transition', classification, { matchedDenyCidr: null });
   }
   if (classification.isTunnel) {
+    const outerGate = outerTunnelGate(input, classification, policy);
+    if (outerGate.denial !== null) {
+      return decision(input, true, false, outerGate.denial, classification);
+    }
     const candidates = classification.embeddedIpv4Candidates;
     if (candidates.length === 0) {
       return decision(input, true, false, 'tunnel-unresolved', classification);
@@ -2248,8 +2320,12 @@ function checkIp(input, policyInput) {
       }
       if (outcome.reason !== 'public' && firstNonPublic === null) firstNonPublic = outcome;
     }
-    const outcome = firstNonPublic || { reason: 'public', matchedAllowCidr: allowHit ? allowHit.cidr : null };
-    return decision(input, true, true, outcome.reason, classification, { matchedAllowCidr: outcome.matchedAllowCidr });
+    const outcome = composeTunnelAuthorization(outerGate.authorization, firstNonPublic) || { reason: 'public', matchedAllowCidr: allowHit ? allowHit.cidr : null };
+    const extra = { matchedAllowCidr: outcome.matchedAllowCidr };
+    for (const key of ['outerReason', 'outerMatchedAllowCidr', 'embeddedReason', 'embeddedMatchedAllowCidr']) {
+      if (Object.prototype.hasOwnProperty.call(outcome, key)) extra[key] = outcome[key];
+    }
+    return decision(input, true, true, outcome.reason, classification, extra);
   }
   if (classification.scope === 'metadata' && !policy.allowMetadata) {
     return decision(input, true, false, 'scope-metadata', classification);

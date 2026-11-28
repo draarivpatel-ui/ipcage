@@ -275,6 +275,7 @@ export interface CidrSet {
   readonly ipv4Count: number;
   readonly ipv6Count: number;
   match(input: string, options?: IpCageParseOptions): CidrMatch | null;
+  matchOuter(input: string, options?: IpCageParseOptions): CidrMatch | null;
   contains(input: string, options?: IpCageParseOptions): boolean;
 }
 
@@ -331,6 +332,10 @@ export interface IpPolicyDecision {
   readonly classification: IpClassificationReport;
   readonly matchedAllowCidr: string | null;
   readonly matchedDenyCidr: string | null;
+  readonly outerReason?: string;
+  readonly outerMatchedAllowCidr?: string | null;
+  readonly embeddedReason?: string;
+  readonly embeddedMatchedAllowCidr?: string | null;
 }
 
 export type HeaderInput = ReadonlyMap<string, string | readonly string[]> | readonly (readonly [string, string | readonly string[]])[] | {
